@@ -28126,5 +28126,28 @@
   "learning_point": "The lecture marks B. the ureter to the upper segment is probably ectopic.",
   "key_facts": [],
   "source_ref": "2026 Other topics"
+ },
+ {
+  "id": "TEST-0001",
+  "topic": "test",
+  "question": "During stage 1 sacral neuromodulation lead placement under fluoroscopy, stimulation produces strong ipsilateral great toe plantar flexion but no bellows (pelvic floor/levator) response. What is the most likely sacral foramen being stimulated, and what should you do next?",
+  "options": {
+   "A": "S3; proceed with deployment of the tined lead as responses are ideal.",
+   "B": "S2; reposition the foramen needle one level caudal (lower) to target S3.",
+   "C": "S4; reposition the foramen needle one level cranial (higher) to target S3.",
+   "D": "S1; convert to open sacral rhizotomy.",
+   "E": "Cauda equina lesion; abort and obtain MRI."
+  },
+  "answer": "B",
+  "rationale": "The ideal motor responses for S3 (the preferred target for chronic sacral neuromodulation) are a bellows response (inward rolling and deepening of the intergluteal fold from levator ani contraction) plus ipsilateral great toe plantar flexion. Predominant or isolated strong plantar flexion of the toe/foot without a bellows response is characteristic of S2 stimulation, which activates more lower-extremity motor fibers. S4 typically produces bellows without toe movement. Therefore the needle is most likely in the S2 foramen and should be moved one level caudal to S3. S2 is generally avoided for permanent stimulation because of unwanted leg activation.",
+  "learning_point": "In sacral neuromodulation, isolated strong toe plantar flexion without bellows indicates S2 — move the lead one level lower (caudal) to S3. Isolated bellows without toe indicates S4 — move one level higher (cranial) to S3.",
+  "key_facts": [
+   "S3 is the preferred foramen for sacral neuromodulation (balanced pelvic floor and toe response, good sensory coverage of bladder/perineum).",
+   "S2 stimulation produces more lower extremity motor activity (strong plantar flexion, heel rotation, calf) and less pure bellows; avoid for chronic use.",
+   "S4 stimulation produces bellows/anal contraction without toe movement.",
+   "Bellows should ideally appear before or with toe flexion at low threshold (≤1.5–2 V) for optimal lead placement.",
+   "If responses do not match S3, use lateral fluoroscopy to redirect the needle to the adjacent foramen (one level higher or lower)."
+  ],
+  "source_ref": "Standard sacral neuromodulation technique (Siegel, Matzel, AUA/ICS); voice discussion 2026-11-24"
  }
 ]
