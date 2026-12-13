@@ -2,6 +2,21 @@ import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { topics } from "@/lib/desk/topics";
+import { placeStory, skyStory, spiritStory } from "@/components/desk/vale-story";
+import {
+  INDOOR_Y,
+  SKY_SHIFT,
+  buildInterior,
+  makeCloudGate,
+  makeSkyWorld,
+  onIsland,
+  roomAt,
+  roomsFor,
+  setParty,
+  skyPlaceName,
+  slideRooms,
+  tickSky,
+} from "@/components/desk/vale-sky";
 
 type Place = {
   id: string;
@@ -1545,6 +1560,12 @@ type Probe = {
   getSpeed: () => number;
   setKeys?: (codes: string[]) => void;
   teleport?: (x: number, z: number) => void;
+  enterSky?: () => void;
+  skyGoto?: (x: number, z: number) => void;
+  getPos?: () => { x: number; y: number; z: number };
+  setYaw?: (yaw: number) => void;
+  setRide?: (on: boolean) => void;
+  enterKeep?: () => void;
 };
 
 declare global {
@@ -1565,7 +1586,7 @@ export function ValeWorld({
   const miniRef = useRef<HTMLCanvasElement>(null);
   const [near, setNear] = useState<string | null>(null);
   const [mapOpen, setMapOpen] = useState(false);
-  const [line, setLine] = useState("Willow Meadow. Walk the paths, or open the map and travel.");
+  const [line, setLine] = useState(placeStory.basic);
   const [hour, setHour] = useState<Hour>("day");
   const [weather, setWeather] = useState<Weather>("clear");
   const [riding, setRiding] = useState(false);
@@ -1573,6 +1594,18 @@ export function ValeWorld({
   const [inside, setInside] = useState<string | null>(null);
   const [questsOpen, setQuestsOpen] = useState(false);
   const [spirit, setSpirit] = useState<string | null>(null);
+  const [skyOn, setSkyOn] = useState(false);
+  const [onFloat, setOnFloat] = useState(false);
+  const [dancing, setDancing] = useState(false);
+  const [skyLabel, setSkyLabel] = useState("Cloud stair");
+  const [roomLabel, setRoomLabel] = useState<string | null>(null);
+  const skyRef = useRef(false);
+  skyRef.current = skyOn;
+  const floatRef = useRef(false);
+  floatRef.current = onFloat;
+  const danceRef = useRef(false);
+  danceRef.current = dancing;
+  const liftRef = useRef(0);
   const openRef = useRef(startTopicBattle);
   openRef.current = startTopicBattle;
   const battleRef = useRef(battleDone);
@@ -1615,7 +1648,9 @@ export function ValeWorld({
     scene.fog = new THREE.FogExp2("#b9d6f0", 0.0095);
     const camera = new THREE.PerspectiveCamera(46, host.clientWidth / Math.max(host.clientHeight, 1), 0.12, 520);
     const skyMat = skyMaterial();
-    scene.add(new THREE.Mesh(new THREE.SphereGeometry(200, 32, 24), skyMat));
+    const skyDome = new THREE.Mesh(new THREE.SphereGeometry(200, 32, 24), skyMat);
+    skyDome.name = "skyDome";
+    scene.add(skyDome);
     const stars = makeStars();
     scene.add(stars);
     const clouds = makeClouds();
@@ -1696,8 +1731,15 @@ export function ValeWorld({
     scene.add(hero);
     const steed = makeSteed();
     scene.add(steed);
-    const interior = makeInterior();
-    scene.add(interior);
+    const keepIn = buildInterior("andrology", "#e6d3a8");
+    const ashIn = buildInterior("oncology", "#cbb8d4");
+    const hallIn = buildInterior("basic", "#f3ead8");
+    scene.add(keepIn, ashIn, hallIn);
+    const skyWorld = makeSkyWorld();
+    scene.add(skyWorld.group);
+    const cloudGate = makeCloudGate();
+    cloudGate.position.set(18, heightAt(18, 46), 46);
+    scene.add(cloudGate);
     const spiritSpots = [
       { id: "basic", kind: "hound", x: 14, z: 18 },
       { id: "core", kind: "drake", x: -30, z: 14 },
@@ -1738,6 +1780,14 @@ export function ValeWorld({
     const rain = new THREE.Points(rainGeo, rainMat);
     scene.add(rain);
 
+    const field = new THREE.Group();
+    scene.add(field);
+    const stay = new Set<THREE.Object3D>([skyDome, stars, hero, steed, marker, rain, skyWorld.group, keepIn, ashIn, hallIn, field, sun.target]);
+    for (const child of [...scene.children]) {
+      if (stay.has(child) || child instanceof THREE.Light) continue;
+      field.add(child);
+    }
+
     let yaw = 0;
     let camYaw = 0;
     const pos = new THREE.Vector3(0, heightAt(0, 30), 30);
@@ -1753,6 +1803,21 @@ export function ValeWorld({
     const pointer = new THREE.Vector2();
     const dotMem = { x: 0, z: 30 };
 
+    const outdoorMem = new THREE.Vector3(0, heightAt(0, 30), 30);
+    let suppressRestore = false;
+    let prevSky = false;
+    let prevInside: string | null = null;
+    let said = "";
+    let lastRoom = "";
+    let lastSkyPlace = "";
+    let courseWon = false;
+    let uniPark = { x: 0, z: 40 };
+    const say = (text: string) => {
+      if (said === text) return;
+      said = text;
+      setLine(text);
+    };
+
     window.__controlsTest = {
       getYaw: () => yaw,
       getSpeed: () => speed,
@@ -1761,22 +1826,62 @@ export function ValeWorld({
         for (const code of codes) injected.add(code);
       },
       teleport: (x: number, z: number) => {
+        suppressRestore = true;
+        skyRef.current = false;
+        insideRef.current = null;
+        setSkyOn(false);
+        setInside(null);
         pos.x = x;
         pos.z = z;
         pos.y = heightAt(x, z);
+      },
+      enterSky: () => {
+        if (pos.x < 500 && pos.y < 100) outdoorMem.copy(pos);
+        suppressRestore = true;
+        skyRef.current = true;
+        insideRef.current = null;
+        setSkyOn(true);
+        setInside(null);
+        setRiding(false);
+        pos.set(SKY_SHIFT, 14, 0);
+      },
+      skyGoto: (x: number, z: number) => {
+        if (pos.x < 500 && pos.y < 100) outdoorMem.copy(pos);
+        suppressRestore = true;
+        skyRef.current = true;
+        insideRef.current = null;
+        setSkyOn(true);
+        setInside(null);
+        pos.set(SKY_SHIFT + x, 14, z);
+      },
+      getPos: () => ({ x: pos.x, y: pos.y, z: pos.z }),
+      setYaw: (y: number) => {
+        yaw = y;
+        camYaw = y;
+      },
+      setRide: (on: boolean) => setRiding(on),
+      enterKeep: () => {
+        if (pos.x < 500 && pos.y < 100) outdoorMem.copy(pos);
+        suppressRestore = true;
+        insideRef.current = "andrology";
+        skyRef.current = false;
+        setInside("andrology");
+        setSkyOn(false);
+        pos.set(0, INDOOR_Y, 14);
       },
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
       const tag = (event.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      if (["KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space", "KeyE", "KeyM", "KeyF"].includes(event.code)) {
+      if (["KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space", "KeyE", "KeyM", "KeyF", "KeyC"].includes(event.code)) {
         event.preventDefault();
       }
       if (!event.repeat) {
         if (event.code === "KeyM") setMapOpen((open) => !open);
         if (event.code === "KeyF") setRiding((on) => !on);
-        if (event.code === "KeyE" || event.code === "Space") tryEnter();
+        if (event.code === "KeyE") tryEnter();
+        if (event.code === "Space" && !skyRef.current) tryEnter();
       }
       keys.add(event.code);
     };
@@ -1797,14 +1902,55 @@ export function ValeWorld({
     };
 
     const tryEnter = () => {
-      if (insideRef.current) {
-        const here = valePlaces.find((item) => item.id === insideRef.current);
-        const topic = here ? nextIn(here.id) : undefined;
-        if (!here || !topic) {
-          setLine(here ? `${here.name} is clear.` : "The hall is empty.");
+      if (skyRef.current) {
+        const lx = pos.x - SKY_SHIFT;
+        const lz = pos.z;
+        if (Math.hypot(lx, lz - 12) < 2.8) {
+          setSkyOn(false);
+          skyRef.current = false;
+          say("Back on the meadow. The cloud stair is still there if you want it.");
           return;
         }
-        openRef.current(topic.id);
+        if (Math.hypot(lx + 6, lz - 2) < 2.6) {
+          const topic = nextIn("basic");
+          if (topic) openRef.current(topic.id);
+          else say("No question is waiting. The clouds are still yours.");
+          return;
+        }
+        if (Math.hypot(lx - 48, lz + 8) < 8) {
+          setOnFloat((on) => !on);
+          say(skyStory.pool);
+          return;
+        }
+        say(skyStory.welcome);
+        return;
+      }
+      if (insideRef.current) {
+        const rooms = roomsFor(insideRef.current);
+        const room = roomAt(rooms, pos.x, pos.z);
+        const atDoor = (room?.id === "porch" && pos.z > 13.2) || ((room?.id === "gate" || room?.id === "nave") && pos.z > 16.2);
+        if (atDoor) {
+          setInside(null);
+          insideRef.current = null;
+          return;
+        }
+        if (room && (room.id === "library" || room.id === "scriptorium" || room.id === "inner")) {
+          const topic = nextIn(insideRef.current);
+          if (topic) openRef.current(topic.id);
+          else say("This hall is clear. Walk as long as you like.");
+          return;
+        }
+        if (room) say(room.line);
+        return;
+      }
+      if (Math.hypot(pos.x - 18, pos.z - 46) < 3.4) {
+        outdoorMem.copy(pos);
+        skyRef.current = true;
+        setSkyOn(true);
+        setRiding(false);
+        setOnFloat(false);
+        pos.set(SKY_SHIFT, 14, 0);
+        say(skyStory.welcome);
         return;
       }
       const place = nearest();
@@ -1812,18 +1958,15 @@ export function ValeWorld({
         if (lastSpirit) {
           const topic = nextIn(lastSpirit);
           if (topic) openRef.current(topic.id);
-          else setLine("That spirit has nothing left to ask.");
+          else say("That spirit has nothing left to ask. The halls are still open.");
         }
         return;
       }
+      outdoorMem.copy(pos);
       insideRef.current = place.id;
       setInside(place.id);
-      interior.traverse((obj) => {
-        if (obj.name === "roomWall" && obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshStandardMaterial) {
-          obj.material.color.set(place.tint);
-        }
-      });
-      setLine(`${place.name}. ${place.realm}. The keeper is waiting. Begin the questions, or step back outside.`);
+      pos.set(0, INDOOR_Y, 14);
+      say(placeStory[place.id] ?? `${place.name}. Walk the rooms. A question is optional.`);
     };
 
     let raf = 0;
@@ -1844,33 +1987,222 @@ export function ValeWorld({
       const grassShader = grassMat?.userData.shader as { uniforms: { uTime: { value: number } } } | undefined;
       if (grassShader) grassShader.uniforms.uTime.value = clock.t;
 
-      if (insideRef.current) {
-        interior.visible = true;
-        hero.visible = false;
-        steed.visible = false;
-        const here = valePlaces.find((item) => item.id === insideRef.current);
-        interior.traverse((obj) => {
-          if (here && obj.name === "roomWall" && obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshStandardMaterial) {
-            obj.material.color.set(here.tint);
-          }
-        });
-        const roomLamp = interior.getObjectByName("roomLamp") as THREE.PointLight | null;
-        if (roomLamp) roomLamp.intensity = 1.5;
-        const gem = interior.getObjectByName("innerGem") as THREE.Mesh | null;
-        if (gem) {
-          gem.rotation.y = clock.t * 1.4;
-          gem.position.y = 1.35 + Math.sin(clock.t * 2) * 0.08;
+      const steer = (run: number) => {
+        let ix = 0;
+        let iz = 0;
+        if (held("KeyD") || held("ArrowRight")) ix += 1;
+        if (held("KeyA") || held("ArrowLeft")) ix -= 1;
+        if (held("KeyW") || held("ArrowUp")) iz += 1;
+        if (held("KeyS") || held("ArrowDown")) iz -= 1;
+        if (!mapOpenRef.current) {
+          ix += joy.x;
+          iz += joy.y;
+        } else {
+          ix = 0;
+          iz = 0;
         }
-        camera.position.set(0.35, 123.15, 6.6);
-        camera.lookAt(0, 122.05, -1.4);
+        const mag = Math.hypot(ix, iz);
+        if (mag > 1) {
+          ix /= mag;
+          iz /= mag;
+        }
+        const fx = -Math.sin(camYaw);
+        const fz = -Math.cos(camYaw);
+        const rx = Math.cos(camYaw);
+        const rz = -Math.sin(camYaw);
+        const wishX = fx * iz + rx * ix;
+        const wishZ = fz * iz + rz * ix;
+        const wish = Math.hypot(wishX, wishZ);
+        if (wish > 0.08 && !mapOpenRef.current) {
+          goal = null;
+          marker.visible = false;
+          const targetYaw = Math.atan2(-wishX, -wishZ);
+          let deltaYaw = targetYaw - yaw;
+          while (deltaYaw > Math.PI) deltaYaw -= Math.PI * 2;
+          while (deltaYaw < -Math.PI) deltaYaw += Math.PI * 2;
+          yaw += deltaYaw * Math.min(1, dt * 8);
+          pos.x += wishX * run * dt;
+          pos.z += wishZ * run * dt;
+          speed = run * Math.min(1, wish);
+        } else speed = 0;
+      };
+      const chase = (lookY: number, dist: number, camH: number) => {
+        let camDelta = yaw - camYaw;
+        while (camDelta > Math.PI) camDelta -= Math.PI * 2;
+        while (camDelta < -Math.PI) camDelta += Math.PI * 2;
+        camYaw += camDelta * Math.min(1, 0.04 + dt * 2.2);
+        const cfx = -Math.sin(camYaw);
+        const cfz = -Math.cos(camYaw);
+        tmp.set(pos.x - cfx * dist, pos.y + camH, pos.z - cfz * dist);
+        camera.position.lerp(tmp, 1 - Math.pow(0.0015, dt));
+        camera.lookAt(pos.x, pos.y + lookY, pos.z);
+      };
+
+      const nowSky = skyRef.current;
+      const nowIn = insideRef.current;
+      if (prevSky && !nowSky) {
+        if (!suppressRestore) pos.copy(outdoorMem);
+        suppressRestore = false;
+        setOnFloat(false);
+        setDancing(false);
+        setParty(false);
+        courseWon = false;
+        lastSkyPlace = "";
+      } else if (!prevSky && nowSky && pos.x < 500) {
+        outdoorMem.copy(pos);
+        pos.set(SKY_SHIFT, 14, 0);
+      }
+      if (prevInside && !nowIn) {
+        if (!suppressRestore) pos.copy(outdoorMem);
+        suppressRestore = false;
+        setRoomLabel(null);
+        lastRoom = "";
+      } else if (!prevInside && nowIn && pos.y < 100) {
+        outdoorMem.copy(pos);
+        pos.set(0, INDOOR_Y, 14);
+      }
+      prevSky = nowSky;
+      prevInside = nowIn;
+      keepIn.visible = nowIn === "andrology";
+      ashIn.visible = nowIn === "oncology";
+      hallIn.visible = Boolean(nowIn && nowIn !== "andrology" && nowIn !== "oncology");
+      field.visible = !nowSky && !nowIn;
+
+      if (nowSky) {
+        const mounted = ridingRef.current;
+        const fog = scene.fog as THREE.FogExp2;
+        fog.color.set("#b7e3f8");
+        fog.density = 0.012;
+        steer(mounted ? 16 : 9);
+        const lx = pos.x - SKY_SHIFT;
+        const lz = pos.z;
+        let lift = liftRef.current;
+        if (held("Space")) lift += 1;
+        if (held("KeyC") || held("ShiftLeft") || held("ShiftRight")) lift -= 1;
+        if (floatRef.current && !mounted) {
+          const dx = lx - 48;
+          const dz = lz + 8;
+          const dist = Math.hypot(dx, dz) || 1;
+          if (dist > 3.8) {
+            pos.x = SKY_SHIFT + 48 + (dx / dist) * 3.8;
+            pos.z = -8 + (dz / dist) * 3.8;
+          }
+          pos.y = 14.58;
+          skyWorld.floatie.userData.held = true;
+          skyWorld.floatie.position.set(pos.x - SKY_SHIFT, 14.36, pos.z);
+          skyWorld.floatie.rotation.z = Math.sin(clock.t * 1.2) * 0.05;
+        } else {
+          skyWorld.floatie.userData.held = false;
+          if (mounted) {
+            pos.y = THREE.MathUtils.clamp(pos.y + lift * 7 * dt, 13.2, 34);
+          } else {
+            const floor = onIsland(lx, lz);
+            if (floor == null) {
+              if (lastSkyPlace === "Obstacle course") {
+                pos.x = SKY_SHIFT + skyWorld.courseStart.x;
+                pos.z = skyWorld.courseStart.z;
+                pos.y = 14;
+                say(skyStory.reset);
+              } else {
+                pos.set(SKY_SHIFT, 14, 0);
+                lastSkyPlace = "Cloud stair";
+                setSkyLabel("Cloud stair");
+                say(skyStory.caught);
+              }
+            } else pos.y = floor;
+          }
+          const localX = pos.x - SKY_SHIFT;
+          const localZ = pos.z;
+          if (pos.y < 16.5 && localZ < 36.5 && localX < -18 && localX > -80) {
+            for (const item of skyWorld.obstacles) {
+              if (Math.hypot(localX - item.x, localZ - item.z) < item.r + 0.55) {
+                pos.x = SKY_SHIFT + skyWorld.courseStart.x;
+                pos.z = skyWorld.courseStart.z;
+                pos.y = 14;
+                courseWon = false;
+                say(skyStory.reset);
+                break;
+              }
+            }
+          }
+          if (!courseWon && localX < -72 && localZ > 36 && pos.y < 18) {
+            courseWon = true;
+            say(skyStory.finish);
+          }
+        }
+        const place = skyPlaceName(pos.x - SKY_SHIFT, pos.z);
+        if (place !== lastSkyPlace) {
+          lastSkyPlace = place;
+          setSkyLabel(place);
+          const blurb =
+            place === "Dance party"
+              ? skyStory.dance
+              : place === "Sky pool"
+                ? skyStory.pool
+                : place === "Obstacle course"
+                  ? skyStory.course
+                  : place === "Unicorn meadow"
+                    ? skyStory.unicorn
+                    : skyStory.welcome;
+          say(blurb);
+        }
+        const bob = danceRef.current ? Math.abs(Math.sin(clock.t * 8)) * 0.28 : 0;
+        hero.visible = true;
+        steed.visible = false;
+        hero.rotation.y = yaw + Math.PI;
+        hero.position.set(pos.x, pos.y + (mounted ? 1.05 : 0) + bob, pos.z);
+        if (mounted) {
+          skyWorld.unicorn.position.set(pos.x - SKY_SHIFT, pos.y, pos.z);
+          skyWorld.unicorn.rotation.y = yaw + Math.PI;
+          if (onIsland(pos.x - SKY_SHIFT, pos.z)) uniPark = { x: pos.x - SKY_SHIFT, z: pos.z };
+        } else {
+          if (!onIsland(uniPark.x, uniPark.z)) uniPark = { x: 0, z: 40 };
+          skyWorld.unicorn.position.set(uniPark.x, 14, uniPark.z);
+          skyWorld.unicorn.rotation.y = Math.sin(clock.t * 0.35);
+        }
+        skyWorld.unicorn.visible = true;
+        tickSky(skyWorld, clock.t, danceRef.current);
+        sun.position.set(pos.x + 18, pos.y + 28, pos.z + 10);
+        sun.target.position.set(pos.x, pos.y, pos.z);
+        sun.target.updateMatrixWorld();
+        chase(1.2, mounted ? 8.4 : 6.4, mounted ? 3.4 : 2.8);
         renderer.render(scene, camera);
         raf = requestAnimationFrame(frame);
         return;
       }
-      interior.visible = false;
+
+      if (nowIn) {
+        const beforeX = pos.x;
+        const beforeZ = pos.z;
+        steer(8);
+        const rooms = roomsFor(nowIn);
+        const slid = slideRooms(rooms, beforeX, beforeZ, pos.x, pos.z);
+        pos.x = slid.x;
+        pos.z = slid.z;
+        pos.y = INDOOR_Y;
+        const room = roomAt(rooms, pos.x, pos.z);
+        if (room && room.id !== lastRoom) {
+          lastRoom = room.id;
+          setRoomLabel(room.name);
+          say(room.line);
+        }
+        hero.visible = true;
+        steed.visible = false;
+        hero.rotation.y = yaw + Math.PI;
+        hero.position.set(pos.x, pos.y, pos.z);
+        const fog = scene.fog as THREE.FogExp2;
+        fog.color.set("#d9c7a4");
+        fog.density = 0.045;
+        chase(1.15, 2.8, 1.65);
+        renderer.render(scene, camera);
+        raf = requestAnimationFrame(frame);
+        return;
+      }
+
+      field.visible = true;
       hero.visible = true;
-      const roomLamp = interior.getObjectByName("roomLamp") as THREE.PointLight | null;
-      if (roomLamp) roomLamp.intensity = 0;
+      skyWorld.unicorn.visible = false;
+      if (!nowSky && !nowIn) outdoorMem.copy(pos);
 
       const look = PRESET[hourRef.current];
       const rainOn = weatherRef.current === "rain";
@@ -2033,7 +2365,8 @@ export function ValeWorld({
       if (label !== lastNear) {
         lastNear = label;
         setNear(label);
-        if (label) setLine(`${place?.realm ?? label}. Click the ground to walk. E steps inside.`);
+        if (label && place) say(placeStory[place.id] ?? `${place.realm}. ${place.name}.`);
+        else if (Math.hypot(pos.x - 18, pos.z - 46) < 8) say(skyStory.gate);
       }
       let touched: string | null = null;
       for (const spot of spirits) {
@@ -2048,8 +2381,7 @@ export function ValeWorld({
         lastSpirit = touched;
         setSpirit(touched);
         if (touched) {
-          const named = valePlaces.find((item) => item.id === touched);
-          setLine(`${named?.realm ?? "A spirit"} is in the path. Press E, or answer it.`);
+          say(spiritStory[touched] ?? "A spirit is in the path. You can answer it, or walk on.");
         }
       }
       if (mapOpenRef.current && Math.hypot(pos.x - dotMem.x, pos.z - dotMem.z) > 0.8) {
@@ -2112,7 +2444,7 @@ export function ValeWorld({
     window.addEventListener("keyup", onKeyUp);
     window.addEventListener("blur", clearKeys);
     const onPointerDown = (event: PointerEvent) => {
-      if (mapOpenRef.current || insideRef.current || event.button !== 0) return;
+      if (mapOpenRef.current || insideRef.current || skyRef.current || event.button !== 0) return;
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((event.clientX - rect.left) / Math.max(rect.width, 1)) * 2 - 1;
       pointer.y = -((event.clientY - rect.top) / Math.max(rect.height, 1)) * 2 + 1;
@@ -2195,7 +2527,11 @@ export function ValeWorld({
     setInside(null);
     setMapOpen(false);
     setQuestsOpen(false);
-    setLine(`Traveled to ${item.name}, ${item.realm}.`);
+    setSkyOn(false);
+    setOnFloat(false);
+    setDancing(false);
+    setParty(false);
+    setLine(placeStory[item.id] ?? `Traveled to ${item.name}, ${item.realm}.`);
     const event = new CustomEvent("vale-travel", { detail: { x: item.x, z: item.z + 6 } });
     window.dispatchEvent(event);
   };
@@ -2212,11 +2548,12 @@ export function ValeWorld({
   const chip = (active: boolean) =>
     `min-h-11 rounded px-3 text-sm font-semibold ${active ? "bg-[#f2d15a] text-[#1a2416]" : "border border-[#d7c7a4]/70 text-[#f4efe4]"}`;
 
+  const title = skyOn ? skyLabel : insidePlace ? roomLabel ?? insidePlace.name : near ?? "The Vale";
+
   return (
     <div className="relative bg-[#16324a] text-[#f4efe4]">
-      <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm">
-        <p className="font-semibold">{insidePlace ? insidePlace.name : near ?? "The Vale"}</p>
-        <p className="min-w-0 flex-1 truncate text-[#d7c7a4]">{riding ? `Riding. ${line}` : line}</p>
+      <div className="flex flex-wrap items-center gap-2 px-3 py-2">
+        <p className="font-serif text-xl">{title}</p>
         <div className="flex flex-wrap gap-1">
           {HOURS.map((item) => (
             <button key={item.id} type="button" className={chip(hour === item.id)} onClick={() => setHour(item.id)}>
@@ -2227,53 +2564,138 @@ export function ValeWorld({
             {weather === "rain" ? "Clear" : "Rain"}
           </button>
           <button type="button" className={chip(riding)} onClick={() => setRiding((on) => !on)}>
-            {riding ? "Dismount" : "Ride"}
+            {skyOn ? (riding ? "Land" : "Unicorn") : riding ? "Dismount" : "Horse"}
           </button>
-          <button type="button" onClick={() => setQuestsOpen(true)} className={chip(false)}>
-            Quests
-          </button>
-          <button type="button" onClick={() => setMapOpen(true)} className={chip(false)}>
-            Map
-          </button>
+          {!skyOn ? (
+            <button type="button" onClick={() => setQuestsOpen(true)} className={chip(false)}>
+              Quests
+            </button>
+          ) : null}
+          {!skyOn ? (
+            <button type="button" onClick={() => setMapOpen(true)} className={chip(false)}>
+              Map
+            </button>
+          ) : (
+            <button type="button" className={chip(false)} onClick={() => setSkyOn(false)}>
+              Back to the meadow
+            </button>
+          )}
         </div>
       </div>
       <div ref={mountRef} className="relative h-[70vh] min-h-[420px] w-full" />
-      <canvas ref={miniRef} width={96} height={96} className="pointer-events-none absolute top-16 right-3 h-24 w-24 rounded-full border border-[#f4efe4]/50" />
+      <canvas ref={miniRef} width={96} height={96} className={`pointer-events-none absolute top-16 right-3 h-24 w-24 rounded-full border border-[#f4efe4]/50 ${skyOn || inside ? "hidden" : ""}`} />
+      <p className="px-4 pt-3 text-base leading-relaxed text-[#f4efe4]">{line}</p>
       <div className="flex flex-wrap items-center gap-3 p-3">
         <div data-stick className="relative h-24 w-24 touch-none rounded-full border border-[#d7c7a4] bg-[#0e2418]/50 md:hidden" aria-label="Move" />
-        <button
-          type="button"
-          disabled={insidePlace ? !topic : !place}
-          onClick={() => {
-            if (insidePlace) {
-              if (topic) startTopicBattle(topic.id);
-              return;
-            }
-            if (place) setInside(place.id);
-          }}
-          className="min-h-11 rounded bg-[#f2d15a] px-4 text-sm font-bold text-[#1a2416] disabled:opacity-40"
-        >
-          {insidePlace ? (topic ? `Questions · ${topic.short}` : "Hall clear") : place ? `Step into ${place.realm}` : "Walk to a place"}
-        </button>
+        {skyOn ? (
+          <>
+            <button
+              type="button"
+              className="min-h-11 rounded bg-[#f2d15a] px-4 text-sm font-bold text-[#1a2416]"
+              onPointerDown={(event) => {
+                event.currentTarget.setPointerCapture(event.pointerId);
+                if (!riding) setRiding(true);
+                liftRef.current = 1;
+              }}
+              onPointerUp={() => {
+                liftRef.current = 0;
+              }}
+              onPointerCancel={() => {
+                liftRef.current = 0;
+              }}
+            >
+              Up
+            </button>
+            <button
+              type="button"
+              className="min-h-11 rounded border border-[#d7c7a4] px-4 text-sm font-semibold"
+              onPointerDown={(event) => {
+                event.currentTarget.setPointerCapture(event.pointerId);
+                if (!riding) setRiding(true);
+                liftRef.current = -1;
+              }}
+              onPointerUp={() => {
+                liftRef.current = 0;
+              }}
+              onPointerCancel={() => {
+                liftRef.current = 0;
+              }}
+            >
+              Down
+            </button>
+            <button
+              type="button"
+              className={chip(dancing)}
+              onClick={() => {
+                setDancing((on) => {
+                  setParty(!on);
+                  return !on;
+                });
+              }}
+            >
+              {dancing ? "Stop dancing" : "Dance"}
+            </button>
+            <button type="button" className={chip(onFloat)} onClick={() => setOnFloat((on) => !on)}>
+              {onFloat ? "Hop off the floatie" : "Big floatie"}
+            </button>
+            <button
+              type="button"
+              className="min-h-11 rounded border border-[#f2d15a] px-4 text-sm font-semibold"
+              onClick={() => {
+                const next = nextIn("basic");
+                if (next) startTopicBattle(next.id);
+                else setLine("No question is waiting. Keep playing.");
+              }}
+            >
+              A question, if you want
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            disabled={insidePlace ? !topic : !place && !skyOn}
+            onClick={() => {
+              if (insidePlace) {
+                if (topic) startTopicBattle(topic.id);
+                return;
+              }
+              if (place) setInside(place.id);
+            }}
+            className="min-h-11 rounded bg-[#f2d15a] px-4 text-sm font-bold text-[#1a2416] disabled:opacity-40"
+          >
+            {insidePlace ? (topic ? `Ask, if you want · ${topic.short}` : "Hall clear") : place ? `Step into ${place.realm}` : "Walk to a place"}
+          </button>
+        )}
         {insidePlace ? (
           <button type="button" onClick={() => setInside(null)} className="min-h-11 rounded border border-[#d7c7a4] px-4 text-sm font-semibold">
             Leave
           </button>
         ) : null}
-        {spiritPlace && !insidePlace ? (
+        {spiritPlace && !insidePlace && !skyOn ? (
           <button
             type="button"
             onClick={() => {
               const next = nextIn(spiritPlace.id);
               if (next) startTopicBattle(next.id);
-              else setLine("That spirit has nothing left to ask.");
+              else setLine("That spirit has nothing left to ask. You can still walk the hall.");
             }}
             className="min-h-11 rounded border border-[#f2d15a] px-4 text-sm font-semibold"
           >
             Answer the spirit
           </button>
         ) : null}
-        <p className="text-sm text-[#d7c7a4]">Click the ground to walk. WASD still works. F calls the horse. E steps inside.</p>
+        {!skyOn && !insidePlace ? (
+          <button type="button" onClick={() => setSkyOn(true)} className="min-h-11 rounded border border-[#f2a7c5] px-4 text-sm font-semibold">
+            Cloud stair
+          </button>
+        ) : null}
+        <p className="max-w-xl text-base leading-snug text-[#d7c7a4]">
+          {skyOn
+            ? "WASD moves. Unicorn or F to fly. The Up button and space bar rise. The Down button and C sink. Follow the yellow arrows. The big yellow floatie is in the pool."
+            : insidePlace
+              ? "Walk the rooms with WASD. Read the signs. E by the keeper asks a question. E at the front door, or Leave, steps outside."
+              : "Click the ground or use WASD. E steps into a hall. The cloud stair north of the cottages goes up to play. F calls the horse."}
+        </p>
       </div>
       {mapOpen ? (
         <div className="absolute inset-0 z-10 flex items-center justify-center bg-[#0c1c16]/80 p-4">
@@ -2326,7 +2748,8 @@ export function ValeWorld({
                   <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#8a5a2a]/40 bg-[#f4e7c4] px-3 py-2">
                     <div>
                       <p className="font-semibold">{item.realm}</p>
-                      <p className="text-sm">{item.name}. {done ? "Cleared." : next ? `Next: ${next.short}.` : "Open."}</p>
+                      <p className="text-sm leading-relaxed">{item.name}. {(placeStory[item.id] ?? "").split(". ").slice(0, 2).join(". ")}.</p>
+                      <p className="text-sm">{done ? "Cleared." : next ? `Next, if you want it: ${next.short}.` : "Open."}</p>
                     </div>
                     <button type="button" onClick={() => travel(item)} className="min-h-11 rounded bg-[#3a2a16] px-3 text-sm font-semibold text-[#f4efe4]">
                       Travel
@@ -2335,7 +2758,9 @@ export function ValeWorld({
                 );
               })}
             </ul>
-            <p className="mt-3 text-sm">Spirits on the field ask the same regions. Step into a hall, then start the questions.</p>
+            <p className="mt-3 text-sm leading-relaxed">
+              The castle and the citadel have rooms you can walk. The cloud stair, north of the cottages, is for playing. Questions wait until you ask.
+            </p>
           </div>
         </div>
       ) : null}

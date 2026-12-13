@@ -1,5 +1,6 @@
 import { lazy, Suspense } from "react";
 import { topics } from "@/lib/desk/topics";
+import { rpgIntro } from "@/components/desk/vale-story";
 
 const ValeWorld = lazy(() => import("@/components/desk/vale-world").then((m) => ({ default: m.ValeWorld })));
 
@@ -99,9 +100,7 @@ export function RpgMode({
       <div className="px-6 py-5">
         <p className="text-xs font-semibold tracking-wide text-stone uppercase">Overworld</p>
         <h1 className="font-serif text-3xl tracking-tight">The Vale</h1>
-        <p className="mt-1 max-w-xl text-sm text-stone">
-          An open field between eight places. Click the ground or ride. Step inside a hall to study. Quests lists the river domain, the mountain folk, the wood, and the castle.
-        </p>
+        <p className="mt-1 max-w-2xl text-base leading-relaxed text-stone">{rpgIntro}</p>
       </div>
       <div className="grid gap-3 p-4 sm:grid-cols-2">
         {rooms.map((room, index) => {
